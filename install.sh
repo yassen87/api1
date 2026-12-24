@@ -83,6 +83,68 @@ fi
 pm2 start ecosystem.config.cjs
 pm2 save
 
+# 6. Configure isolated Nginx reverse proxy for api1.transyshub.tech ONLY (does not touch any other site)
+DOMAIN_NAME="${WA_DOMAIN:-api1.transyshub.tech}"
+NGINX_OK=0
+if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
+  echo "[6/6] إعداد الدومين ${DOMAIN_NAME} في Nginx (بشكل معزول تماماً بدون لمس أي موقع آخر)..."
+  NGINX_AVAIL="/etc/nginx/sites-available/${DOMAIN_NAME}"
+  NGINX_ENABLED="/etc/nginx/sites-enabled/${DOMAIN_NAME}"
+
+  # Check if there is already a dedicated single-domain nginx file for api1.transyshub.tech (e.g. /etc/nginx/sites-enabled/api1)
+  for f in /etc/nginx/sites-enabled/*; do
+    [ -e "$f" ] || continue
+    if grep -q "${DOMAIN_NAME}" "$f" 2>/dev/null; then
+      SN_COUNT=$(grep -E '^\s*server_name\s+' "$f" | sed 's/server_name//g; s/;//g' | wc -w)
+      if [ "$SN_COUNT" = "1" ]; then
+        REAL_F=$(readlink -f "$f" 2>/dev/null || echo "$f")
+        NGINX_AVAIL="$REAL_F"
+        NGINX_ENABLED="$f"
+        break
+      fi
+    fi
+  done
+
+  if [ -f "$NGINX_AVAIL" ]; then
+    sudo cp "$NGINX_AVAIL" "/root/${DOMAIN_NAME}.nginx.bak" 2>/dev/null || true
+  fi
+
+  sudo tee "$NGINX_AVAIL" >/dev/null <<EOF
+server {
+    listen 80;
+    listen [::]:80;
+    server_name ${DOMAIN_NAME};
+
+    location / {
+        proxy_pass http://127.0.0.1:${PORT_VAL};
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_read_timeout 90s;
+    }
+}
+EOF
+
+  sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+
+  if sudo nginx -t >/dev/null 2>&1; then
+    sudo systemctl reload nginx
+    NGINX_OK=1
+    echo "   ✅ تم ربط http://${DOMAIN_NAME} بالبورت الداخلي ${PORT_VAL} بنجاح!"
+  else
+    echo "   ⚠️ تم إلغاء ملف Nginx الجديد تلقائياً حفاظاً على إعدادات السيرفر الحالية."
+    sudo rm -f "$NGINX_ENABLED"
+    if [ -f "/root/${DOMAIN_NAME}.nginx.bak" ]; then
+      sudo cp "/root/${DOMAIN_NAME}.nginx.bak" "$NGINX_AVAIL"
+      sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+    fi
+  fi
+fi
+
 SERVER_IP=$(curl -4 -s --max-time 4 https://ifconfig.me || hostname -I | awk '{print $1}')
 
 echo ""
@@ -92,8 +154,13 @@ echo "=================================================="
 echo " انسخ البيانات التالية وضعها في لوحة تحكم المتجر"
 echo " (لوحة الإدارة -> ربط إشعارات الواتساب):"
 echo ""
-echo " • رابط الـ API (VPS URL) : http://${SERVER_IP}:${PORT_VAL}"
-echo " • مفتاح الأمان (API Key) : ${API_KEY_VAL}"
+if [ "$NGINX_OK" = "1" ]; then
+  echo " • رابط الموقع ولوحة الـ QR : http://${DOMAIN_NAME}"
+  echo " • رابط الـ API للمتجر      : http://${DOMAIN_NAME}"
+else
+  echo " • رابط الـ API (VPS URL)   : http://${SERVER_IP}:${PORT_VAL}"
+fi
+echo " • مفتاح الأمان (API Key)   : ${API_KEY_VAL}"
 echo "=================================================="
 echo " يمكنك مسح QR Code مباشرة من داخل لوحة تحكم المتجر"
 echo " أو عرض السجل هنا بالأمر: pm2 logs whatsapp-api"
