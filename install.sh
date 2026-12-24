@@ -18,23 +18,53 @@ fi
 echo "[2/5] جاري تثبيت مكتبات المشروع..."
 npm install --omit=dev
 
-# 3. Create .env with auto-generated strong API_KEY if not present
+# 3. Create .env with auto-generated strong API_KEY and an available port (avoids conflicts with other VPS apps)
+find_free_port() {
+  node -e '
+    const net = require("net");
+    const candidates = [3050, 3051, 3052, 3055, 3060, 3000];
+    (async () => {
+      for (const p of candidates) {
+        const free = await new Promise((resolve) => {
+          const s = net.createServer();
+          s.once("error", () => resolve(false));
+          s.once("listening", () => s.close(() => resolve(true)));
+          s.listen(p, "0.0.0.0");
+        });
+        if (free) { console.log(p); process.exit(0); }
+      }
+      console.log(3050);
+    })();
+  '
+}
+
+pm2 delete whatsapp-api >/dev/null 2>&1 || true
+
 if [ ! -f .env ]; then
-  echo "[3/5] جاري إنشاء ملف الإعدادات .env ومفتاح الأمان..."
+  echo "[3/5] جاري إنشاء ملف الإعدادات .env واختيار بورت فارغ ومفتاح أمان..."
+  FREE_PORT=$(find_free_port)
   GENERATED_KEY=$(node -e "console.log(require('crypto').randomBytes(24).toString('hex'))")
   cat > .env <<EOF
-PORT=3000
+PORT=${FREE_PORT}
 API_KEY=${GENERATED_KEY}
 DEFAULT_COUNTRY_CODE=20
 SESSION_DIR=./session_auth
 EOF
 else
-  echo "[3/5] ملف .env موجود بالفعل."
+  echo "[3/5] فحص البورت الحالي في .env للتأكد من عدم تعارضه مع أي مشروع آخر..."
+  CURRENT_PORT=$(grep -E '^PORT=' .env | cut -d '=' -f2 | tr -d '\r')
+  CURRENT_PORT=${CURRENT_PORT:-3050}
+  PORT_OK=$(node -e "const net=require('net'),s=net.createServer();s.once('error',()=>console.log('BUSY'));s.once('listening',()=>s.close(()=>console.log('FREE')));s.listen(${CURRENT_PORT},'0.0.0.0');")
+  if [ "$PORT_OK" = "BUSY" ]; then
+    NEW_PORT=$(find_free_port)
+    echo "   ⚠️ البورت ${CURRENT_PORT} مستخدم بمشروع آخر، تم النقل تلقائياً للبورت الفارغ: ${NEW_PORT}"
+    sed -i "s/^PORT=.*/PORT=${NEW_PORT}/" .env
+  fi
 fi
 
 PORT_VAL=$(grep -E '^PORT=' .env | cut -d '=' -f2 | tr -d '\r')
 API_KEY_VAL=$(grep -E '^API_KEY=' .env | cut -d '=' -f2 | tr -d '\r')
-PORT_VAL=${PORT_VAL:-3000}
+PORT_VAL=${PORT_VAL:-3050}
 
 # 4. Open firewall port if UFW is active
 if command -v ufw >/dev/null 2>&1; then
@@ -45,12 +75,11 @@ if command -v ufw >/dev/null 2>&1; then
 fi
 
 # 5. Install PM2 and run service 24/7
-echo "[5/5] تشغيل الخدمة عبر PM2 لتعمل تلقائياً 24/7..."
+echo "[5/5] تشغيل خدمة whatsapp-api فقط عبر PM2 لتعمل تلقائياً 24/7..."
 if ! command -v pm2 >/dev/null 2>&1; then
   sudo npm install -g pm2
 fi
 
-pm2 delete whatsapp-api >/dev/null 2>&1 || true
 pm2 start ecosystem.config.cjs
 pm2 save
 
