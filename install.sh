@@ -113,11 +113,20 @@ if command -v nginx >/dev/null 2>&1 && [ -d /etc/nginx/sites-available ]; then
     fi
   done
 
-  if [ -f "$NGINX_AVAIL" ]; then
-    sudo cp "$NGINX_AVAIL" "/root/${DOMAIN_NAME}.nginx.bak" 2>/dev/null || true
-  fi
+  if [ -f "$NGINX_AVAIL" ] && grep -q "ssl_certificate" "$NGINX_AVAIL" 2>/dev/null; then
+    echo "   🔒 شهادة SSL موجودة بالفعل على ${DOMAIN_NAME} — جاري تحديث البورت الداخلي فقط مع الحفاظ على HTTPS..."
+    sudo sed -i "s#proxy_pass http://127.0.0.1:[0-9]*;#proxy_pass http://127.0.0.1:${PORT_VAL};#g" "$NGINX_AVAIL"
+    sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+    if sudo nginx -t >/dev/null 2>&1; then
+      sudo systemctl reload nginx
+      NGINX_OK=1
+    fi
+  else
+    if [ -f "$NGINX_AVAIL" ]; then
+      sudo cp "$NGINX_AVAIL" "/root/${DOMAIN_NAME}.nginx.bak" 2>/dev/null || true
+    fi
 
-  sudo tee "$NGINX_AVAIL" >/dev/null <<EOF
+    sudo tee "$NGINX_AVAIL" >/dev/null <<EOF
 server {
     listen 80;
     listen [::]:80;
@@ -137,20 +146,42 @@ server {
 }
 EOF
 
-  sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+    sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
 
-  if sudo nginx -t >/dev/null 2>&1; then
-    sudo systemctl reload nginx
-    NGINX_OK=1
-    echo "   ✅ تم ربط http://${DOMAIN_NAME} بالبورت الداخلي ${PORT_VAL} بنجاح!"
-  else
-    echo "   ⚠️ تم إلغاء ملف Nginx الجديد تلقائياً حفاظاً على إعدادات السيرفر الحالية."
-    sudo rm -f "$NGINX_ENABLED"
-    if [ -f "/root/${DOMAIN_NAME}.nginx.bak" ]; then
-      sudo cp "/root/${DOMAIN_NAME}.nginx.bak" "$NGINX_AVAIL"
-      sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+    if sudo nginx -t >/dev/null 2>&1; then
+      sudo systemctl reload nginx
+      NGINX_OK=1
+      echo "   ✅ تم ربط ${DOMAIN_NAME} بالبورت الداخلي ${PORT_VAL} بنجاح!"
+    else
+      echo "   ⚠️ تم إلغاء ملف Nginx الجديد تلقائياً حفاظاً على إعدادات السيرفر الحالية."
+      sudo rm -f "$NGINX_ENABLED"
+      if [ -f "/root/${DOMAIN_NAME}.nginx.bak" ]; then
+        sudo cp "/root/${DOMAIN_NAME}.nginx.bak" "$NGINX_AVAIL"
+        sudo ln -sf "$NGINX_AVAIL" "$NGINX_ENABLED"
+      fi
     fi
   fi
+
+  # Auto-enable Let's Encrypt SSL if nginx block is active and not yet using SSL
+  if [ "$NGINX_OK" = "1" ] && ! grep -q "ssl_certificate" "$NGINX_AVAIL" 2>/dev/null; then
+    echo "   🔒 جاري تفعيل شهادة حماية SSL (HTTPS) للدومين ${DOMAIN_NAME}..."
+    if ! command -v certbot >/dev/null 2>&1; then
+      sudo apt-get update -y >/dev/null 2>&1 || true
+      sudo apt-get install -y certbot python3-certbot-nginx >/dev/null 2>&1 || true
+    fi
+    if command -v certbot >/dev/null 2>&1; then
+      if command -v ufw >/dev/null 2>&1 && sudo ufw status | grep -q "Status: active"; then
+        sudo ufw allow 80/tcp >/dev/null 2>&1 || true
+        sudo ufw allow 443/tcp >/dev/null 2>&1 || true
+      fi
+      sudo certbot --nginx -d "${DOMAIN_NAME}" --non-interactive --agree-tos --register-unsafely-without-email --redirect || true
+    fi
+  fi
+fi
+
+SSL_ACTIVE=0
+if [ -n "${NGINX_AVAIL:-}" ] && [ -f "${NGINX_AVAIL:-}" ] && grep -q "ssl_certificate" "$NGINX_AVAIL" 2>/dev/null; then
+  SSL_ACTIVE=1
 fi
 
 SERVER_IP=$(curl -4 -s --max-time 4 https://ifconfig.me || hostname -I | awk '{print $1}')
@@ -162,7 +193,10 @@ echo "=================================================="
 echo " انسخ البيانات التالية وضعها في لوحة تحكم المتجر"
 echo " (لوحة الإدارة -> ربط إشعارات الواتساب):"
 echo ""
-if [ "$NGINX_OK" = "1" ]; then
+if [ "$SSL_ACTIVE" = "1" ]; then
+  echo " • رابط الموقع ولوحة الـ QR : https://${DOMAIN_NAME}"
+  echo " • رابط الـ API للمتجر      : https://${DOMAIN_NAME}"
+elif [ "$NGINX_OK" = "1" ]; then
   echo " • رابط الموقع ولوحة الـ QR : http://${DOMAIN_NAME}"
   echo " • رابط الـ API للمتجر      : http://${DOMAIN_NAME}"
 else

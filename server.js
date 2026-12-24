@@ -32,6 +32,13 @@ if (!API_KEY || API_KEY === 'change_this_to_a_strong_secret_key') {
 const logger = pino({ level: process.env.LOG_LEVEL || 'silent' });
 const app = express();
 app.disable('x-powered-by');
+app.set('trust proxy', 1);
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
 app.use(express.json({ limit: '512kb' }));
 app.use(express.urlencoded({ extended: false, limit: '512kb' }));
 
