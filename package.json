@@ -1,17 +1,18 @@
 {
   "name": "darawish-whatsapp-api",
-  "version": "1.0.0",
-  "description": "Lightweight WhatsApp REST API Server (Baileys Multi-Device) for Al-Darawish Store Order Notifications",
+  "version": "2.0.0",
+  "description": "Lightweight WhatsApp REST API Server (Baileys v7 Multi-Device + LID) for Al-Darawish Store",
+  "type": "module",
   "main": "server.js",
   "scripts": {
     "start": "node server.js"
   },
   "engines": {
-    "node": ">=18.0.0"
+    "node": ">=20.0.0"
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "^6.7.16",
+    "@whiskeysockets/baileys": "^7.3.0",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "pino": "^9.6.0",

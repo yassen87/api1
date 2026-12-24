@@ -1,23 +1,26 @@
-'use strict';
-
-require('dotenv').config();
-
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const express = require('express');
-const pino = require('pino');
-const QRCode = require('qrcode');
-const qrcodeTerminal = require('qrcode-terminal');
-const {
-  default: makeWASocket,
+import 'dotenv/config';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import express from 'express';
+import pino from 'pino';
+import QRCode from 'qrcode';
+import qrcodeTerminal from 'qrcode-terminal';
+import makeWASocket, {
   useMultiFileAuthState,
   DisconnectReason,
   fetchLatestBaileysVersion,
-  Browsers
-} = require('@whiskeysockets/baileys');
+  fetchLatestWaWebVersion,
+  DEFAULT_CONNECTION_CONFIG,
+  Browsers,
+  jidNormalizedUser
+} from '@whiskeysockets/baileys';
 
-const PORT = Number(process.env.PORT || 3000);
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const PORT = Number(process.env.PORT || 3050);
 const API_KEY = String(process.env.API_KEY || '').trim();
 const DEFAULT_COUNTRY_CODE = String(process.env.DEFAULT_COUNTRY_CODE || '20').replace(/\D+/g, '') || '20';
 const SESSION_DIR = path.resolve(__dirname, process.env.SESSION_DIR || './session_auth');
@@ -35,7 +38,6 @@ app.use(express.urlencoded({ extended: false, limit: '512kb' }));
 // WhatsApp connection state
 let sock = null;
 let connectionState = 'disconnected'; // 'connecting' | 'qr_ready' | 'connected' | 'disconnected'
-let latestQrRaw = null;
 let latestQrDataUrl = null;
 let connectedPhone = null;
 let connectedName = null;
@@ -75,9 +77,29 @@ function clearSessionFolder() {
     if (fs.existsSync(SESSION_DIR)) {
       fs.rmSync(SESSION_DIR, { recursive: true, force: true });
     }
+    fs.mkdirSync(SESSION_DIR, { recursive: true });
+    fs.writeFileSync(path.join(SESSION_DIR, '.v7_ready'), '1');
   } catch (err) {
     console.error('[ERROR] Failed clearing session folder:', err.message);
   }
+}
+
+async function resolveLatestWaVersion() {
+  try {
+    const live = await fetchLatestWaWebVersion();
+    if (live && Array.isArray(live.version) && live.version.length === 3) {
+      return live.version;
+    }
+  } catch (_) {}
+
+  try {
+    const latest = await fetchLatestBaileysVersion();
+    if (latest && Array.isArray(latest.version) && latest.version.length === 3) {
+      return latest.version;
+    }
+  } catch (_) {}
+
+  return DEFAULT_CONNECTION_CONFIG.version;
 }
 
 async function startWhatsApp() {
@@ -97,16 +119,8 @@ async function startWhatsApp() {
     touchState('connecting', null);
 
     const { state, saveCreds } = await useMultiFileAuthState(SESSION_DIR);
-
-    let version = [2, 3000, 1015901307];
-    try {
-      const latest = await fetchLatestBaileysVersion();
-      if (latest && Array.isArray(latest.version)) {
-        version = latest.version;
-      }
-    } catch (_) {
-      // Fallback version works if GitHub/WA version check is unreachable
-    }
+    const version = await resolveLatestWaVersion();
+    console.log(`[INIT] Starting Baileys v7 with WA Web version: ${version.join('.')}`);
 
     if (sock) {
       try {
@@ -120,8 +134,7 @@ async function startWhatsApp() {
       version,
       logger,
       auth: state,
-      printQRInTerminal: false,
-      browser: Browsers.ubuntu('Al-Darawish Store'),
+      browser: Browsers.ubuntu('Chrome'),
       syncFullHistory: false,
       markOnlineOnConnect: false,
       generateHighQualityLinkPreview: false
@@ -133,10 +146,9 @@ async function startWhatsApp() {
       const { connection, lastDisconnect, qr } = update;
 
       if (qr) {
-        latestQrRaw = qr;
         try {
           latestQrDataUrl = await QRCode.toDataURL(qr, { margin: 2, width: 300 });
-        } catch (qrErr) {
+        } catch (_) {
           latestQrDataUrl = null;
         }
         touchState('qr_ready', null);
@@ -145,7 +157,6 @@ async function startWhatsApp() {
       }
 
       if (connection === 'open') {
-        latestQrRaw = null;
         latestQrDataUrl = null;
         const rawId = (sock.user && sock.user.id) ? String(sock.user.id) : '';
         connectedPhone = rawId.split(':')[0].split('@')[0] || null;
@@ -168,7 +179,6 @@ async function startWhatsApp() {
 
         connectedPhone = null;
         connectedName = null;
-        latestQrRaw = null;
         latestQrDataUrl = null;
 
         const loggedOut = statusCode === DisconnectReason.loggedOut || statusCode === 401;
@@ -259,13 +269,14 @@ async function resolveJidAndSend(rawPhone, textMessage) {
     throw err;
   }
 
-  let targetJid = `${digits}@s.whatsapp.net`;
+  let targetJid = jidNormalizedUser(`${digits}@s.whatsapp.net`);
   try {
-    const [lookup] = await sock.onWhatsApp(digits);
+    const results = await sock.onWhatsApp(targetJid);
+    const lookup = Array.isArray(results) ? results[0] : null;
     if (lookup && lookup.exists && lookup.jid) {
-      targetJid = lookup.jid;
+      targetJid = jidNormalizedUser(lookup.jid);
     } else if (lookup && lookup.exists === false) {
-      const err = new Error(`Phone number ${digits} is not registered on WhatsApp.`);
+      const err = new Error(`الرقم ${digits} غير مسجل على واتساب.`);
       err.statusCode = 422;
       throw err;
     }
@@ -273,7 +284,7 @@ async function resolveJidAndSend(rawPhone, textMessage) {
     if (lookupErr.statusCode === 422) {
       throw lookupErr;
     }
-    // If lookup check times out transiently, fall back to standard JID send
+    console.warn('[WARN] onWhatsApp lookup skipped, falling back to direct JID:', lookupErr.message);
   }
 
   const sent = await sock.sendMessage(targetJid, { text: message });
@@ -284,7 +295,7 @@ async function resolveJidAndSend(rawPhone, textMessage) {
   };
 }
 
-// Built-in RTL Arabic Web Dashboard (protected client-side by X-Api-Key against /status)
+// Built-in RTL Arabic Web Dashboard (protected by X-Api-Key against /status)
 const DASHBOARD_HTML = `<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -390,7 +401,7 @@ const DASHBOARD_HTML = `<!DOCTYPE html>
     function clearKey() {
       localStorage.removeItem('drw_wa_key');
       KEY = '';
-      if (pollTimer) clearInterval(pollTimer);
+      if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
       document.getElementById('app-view').style.display = 'none';
       document.getElementById('auth-view').style.display = 'block';
       document.getElementById('badge').className = 'badge b-wait';
@@ -506,6 +517,7 @@ app.get('/health', (req, res) => {
   res.json({
     ok: true,
     service: 'darawish-whatsapp-api',
+    version: '2.0.0',
     status: connectionState,
     connected: connectionState === 'connected',
     updated_at: updatedAt
@@ -568,6 +580,7 @@ app.post('/send', requireApiKey, async (req, res) => {
       ...result
     });
   } catch (err) {
+    console.error('[SEND_ERROR]', err?.message, err?.data || err?.output || '');
     return res.status(err.statusCode || 500).json({
       ok: false,
       error: err.message || 'Failed to send WhatsApp message'
@@ -606,7 +619,6 @@ app.post('/logout', requireApiKey, async (req, res) => {
     }
     connectedPhone = null;
     connectedName = null;
-    latestQrRaw = null;
     latestQrDataUrl = null;
     clearSessionFolder();
     touchState('disconnected', null);
@@ -633,7 +645,7 @@ app.use((req, res) => {
 
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`====================================================`);
-  console.log(` Al-Darawish WhatsApp API running on port ${PORT}`);
+  console.log(` Al-Darawish WhatsApp API v2 (Baileys 7.3) port ${PORT}`);
   console.log(`====================================================`);
   startWhatsApp();
 });

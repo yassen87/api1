@@ -14,9 +14,17 @@ else
   echo "[1/5] Node.js مثبت بالفعل: $(node -v)"
 fi
 
-# 2. Install dependencies
-echo "[2/5] جاري تثبيت مكتبات المشروع..."
-npm install --omit=dev
+# 2. Install dependencies (clean install from verified v7 lockfile)
+echo "[2/5] جاري تثبيت وتحديث مكتبات واتساب (Baileys v7.3)..."
+npm ci --omit=dev || npm install --omit=dev
+
+# One-time clean migration from legacy v6 session_auth to Baileys v7 LID session
+if [ -d "./session_auth" ] && [ ! -f "./session_auth/.v7_ready" ]; then
+  echo "   🔄 تنظيف جلسة v6 القديمة لمرة واحدة لتفعيل بروتوكول واتساب الجديد v7..."
+  rm -rf ./session_auth
+fi
+mkdir -p ./session_auth
+touch ./session_auth/.v7_ready
 
 # 3. Create .env with auto-generated strong API_KEY and an available port (avoids conflicts with other VPS apps)
 find_free_port() {
