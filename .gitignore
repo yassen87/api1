@@ -1,5 +1,7 @@
 node_modules/
 session_auth/
+sessions/
+sessions_config.json
 .env
 *.log
 npm-debug.log*
