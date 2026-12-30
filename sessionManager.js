@@ -62,16 +62,32 @@ export class MultiSessionManager {
       this.configs = {};
     }
 
-    // Ensure 'default' (Al-Darawish Store) always exists
+    // Ensure built-in sessions always exist: 'default' (Al-Darawish) and 'hr' (HR Manager Bot)
+    let changed = false;
     if (!this.configs.default) {
       this.configs.default = this.buildDefaultConfig('default', 'متجر الدراويش (الرئيسي)', false);
-      this.saveConfigs();
+      changed = true;
     } else {
       this.configs.default = {
         ...this.buildDefaultConfig('default', 'متجر الدراويش (الرئيسي)', false),
         ...this.configs.default,
         id: 'default'
       };
+    }
+
+    if (!this.configs.hr) {
+      this.configs.hr = this.buildDefaultConfig('hr', 'نظام الـ HR (بوت المدير)', true);
+      changed = true;
+    } else {
+      this.configs.hr = {
+        ...this.buildDefaultConfig('hr', 'نظام الـ HR (بوت المدير)', false),
+        ...this.configs.hr,
+        id: 'hr'
+      };
+    }
+
+    if (changed) {
+      this.saveConfigs();
     }
   }
 
@@ -370,8 +386,8 @@ export class MultiSessionManager {
   }
 
   async deleteSession(sessionId) {
-    if (sessionId === 'default') {
-      const err = new Error('لا يمكن حذف المشروع الرئيسي (default) الخاص بمتجر الدراويش.');
+    if (sessionId === 'default' || sessionId === 'hr') {
+      const err = new Error('لا يمكن حذف الجلسات الأساسية المدمجة (default أو hr).');
       err.statusCode = 400;
       throw err;
     }

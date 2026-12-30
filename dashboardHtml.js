@@ -365,7 +365,7 @@ export const DASHBOARD_HTML = `<!DOCTYPE html>
       var s = SESSIONS.find(function(x){ return x.id === CURRENT_SESSION; });
       if (!s) return;
       document.getElementById('cur-proj-title').textContent = 'الاتصال: ' + s.title;
-      document.getElementById('btn-del-proj').style.display = s.id === 'default' ? 'none' : 'inline-block';
+      document.getElementById('btn-del-proj').style.display = (s.id === 'default' || s.id === 'hr') ? 'none' : 'inline-block';
 
       var badge = document.getElementById('cur-badge');
       var stText = document.getElementById('state-text');
