@@ -170,7 +170,8 @@ export class MultiSessionManager {
         reconnectTimer: null,
         isStarting: false,
         recentMessages: [],
-        welcomeCooldowns: new Map()
+        welcomeCooldowns: new Map(),
+        botSentIds: new Set()
       };
       this.sessions.set(sessionId, runtime);
     }
@@ -671,13 +672,38 @@ export class MultiSessionManager {
     return null;
   }
 
+  trackBotSentId(runtime, messageId) {
+    if (!messageId) return;
+    runtime.botSentIds.add(messageId);
+    if (runtime.botSentIds.size > 200) {
+      const oldest = runtime.botSentIds.values().next().value;
+      runtime.botSentIds.delete(oldest);
+    }
+  }
+
+  isSelfChatJid(sock, remoteJid) {
+    if (!sock?.user || !remoteJid) return false;
+    const targetUser = String(remoteJid).split(':')[0].split('@')[0];
+    if (!targetUser) return false;
+    const myPnUser = sock.user.id ? String(sock.user.id).split(':')[0].split('@')[0] : '';
+    const myLidUser = sock.user.lid ? String(sock.user.lid).split(':')[0].split('@')[0] : '';
+    return (myPnUser && targetUser === myPnUser) || (myLidUser && targetUser === myLidUser);
+  }
+
   async handleIncomingMessage(sessionId, msg) {
     const cfg = this.configs[sessionId];
     const rt = this.sessions.get(sessionId);
-    if (!cfg || !rt || !rt.sock || !msg?.key || msg.key.fromMe) return;
+    if (!cfg || !rt || !rt.sock || !msg?.key) return;
+
+    const msgId = String(msg.key.id || '');
+    if (msgId && rt.botSentIds.has(msgId)) return;
 
     const remoteJid = String(msg.key.remoteJid || '');
     if (!remoteJid || remoteJid === 'status@broadcast') return;
+
+    const isSelfChat = this.isSelfChatJid(rt.sock, remoteJid);
+    // Ignore outbound messages sent by the user to OTHER people; only allow self-chat ("Message Yourself")
+    if (msg.key.fromMe && !isSelfChat) return;
 
     const groupMsg = Boolean(isJidGroup(remoteJid));
     if (groupMsg && cfg.ignore_groups !== false) return;
@@ -685,19 +711,22 @@ export class MultiSessionManager {
     const { text, type } = this.extractMessageTextAndType(msg);
     if (!text && type === 'unknown') return;
 
-    const senderPhone = await this.resolveSenderPhone(rt.sock, msg.key);
+    const senderPhone = isSelfChat && rt.phone
+      ? rt.phone
+      : await this.resolveSenderPhone(rt.sock, msg.key);
     const pushName = String(msg.pushName || '').trim();
     const timestamp = Number(msg.messageTimestamp || Math.floor(Date.now() / 1000));
 
     let autoReplied = false;
     let webhookStatus = null;
 
-    // 1. Check built-in Auto-Reply Bot rules
-    const matchedReply = !groupMsg ? this.matchAutoReply(cfg, rt, senderPhone || remoteJid, text) : null;
+    // 1. Check built-in Auto-Reply Bot rules (skip for self-chat so customer welcome doesn't fire on owner notes)
+    const matchedReply = (!groupMsg && !isSelfChat) ? this.matchAutoReply(cfg, rt, senderPhone || remoteJid, text) : null;
     if (matchedReply && rt.status === 'connected') {
       const personalized = matchedReply.replace(/\{name\}/g, pushName || 'عزيزي العميل');
       try {
-        await rt.sock.sendMessage(remoteJid, { text: personalized });
+        const sentAr = await rt.sock.sendMessage(remoteJid, { text: personalized });
+        this.trackBotSentId(rt, sentAr?.key?.id);
         autoReplied = true;
         this.pushMessageLog(rt, {
           direction: 'out',
@@ -716,12 +745,13 @@ export class MultiSessionManager {
       const payload = {
         event: 'message',
         session: sessionId,
-        messageId: msg.key.id || null,
+        messageId: msgId || null,
         from: senderPhone || remoteJid,
         senderPhone: senderPhone || null,
         chatId: remoteJid,
         replyJid: remoteJid,
         isGroup: groupMsg,
+        isSelfChat,
         pushName,
         text,
         body: text, // whatsapp-web.js compatibility field
@@ -732,11 +762,13 @@ export class MultiSessionManager {
 
       const whRes = await this.dispatchWebhook(sessionId, cfg, payload);
       webhookStatus = whRes.statusText;
+      console.log(`[WEBHOOK:${sessionId}] from=${senderPhone || remoteJid} self=${isSelfChat} -> ${webhookStatus} reply=${Boolean(whRes.replyText)}`);
 
       // If webhook responded with { "reply": "..." }, send it automatically back to remoteJid!
       if (whRes.replyText && rt.status === 'connected') {
         try {
-          await rt.sock.sendMessage(remoteJid, { text: whRes.replyText });
+          const sentWh = await rt.sock.sendMessage(remoteJid, { text: whRes.replyText });
+          this.trackBotSentId(rt, sentWh?.key?.id);
           this.pushMessageLog(rt, {
             direction: 'out',
             phone: senderPhone || remoteJid,
@@ -901,6 +933,7 @@ export class MultiSessionManager {
     const { jid, displayTo } = await this.resolveTargetJid(rt, rawRecipient);
     const sent = await rt.sock.sendMessage(jid, { text: message });
     const messageId = (sent && sent.key && sent.key.id) || null;
+    this.trackBotSentId(rt, messageId);
 
     this.pushMessageLog(rt, {
       id: messageId,
@@ -974,6 +1007,7 @@ export class MultiSessionManager {
 
     const sent = await rt.sock.sendMessage(jid, content);
     const messageId = (sent && sent.key && sent.key.id) || null;
+    this.trackBotSentId(rt, messageId);
 
     this.pushMessageLog(rt, {
       id: messageId,
